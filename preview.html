@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Canvas Note - Final Stable Edition</title>
+
+    <!-- Kütüphaneler -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        body {
+            margin: 0;
+            background-color: #f1f5f9;
+            overflow: hidden;
+            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+        }
+
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 10px;
+        }
+
+        .canvas-grid {
+            background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+            background-size: 24px 24px;
+        }
+
+        textarea:focus,
+        input:focus {
+            outline: none;
+        }
+
+        i {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="root">
+        <div
+            style="height:100vh; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:14px;">
+            Yükleniyor...
+        </div>
+    </div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // --- GÜVENLİ İKON BİLEŞENİ ---
+        const Icon = ({ name, size = 18, className = "" }) => {
+            const ref = useRef(null);
+            useEffect(() => {
+                if (window.lucide && ref.current) {
+                    window.lucide.createIcons({ targets: [ref.current] });
+                }
+            }, [name]);
+            return <i ref={ref} data-lucide={name} style={{ width: size, height: size }} className={className}></i>;
+        };
+
+        const COLORS = ['bg-yellow-50', 'bg-blue-50', 'bg-emerald-50', 'bg-purple-50', 'bg-pink-50', 'bg-slate-50', 'bg-orange-50', 'bg-rose-50'];
+
+        const App = () => {
+            const [items, setItems] = useState([]);
+            const [connections, setConnections] = useState([]);
+            const [history, setHistory] = useState({ past: [], future: [] });
+            const [selectedIds, setSelectedIds] = useState([]);
+            const [dragging, setDragging] = useState(null);
+            const [connecting, setConnecting] = useState(null);
+            const [selectionBox, setSelectionBox] = useState(null);
+            const [contextMenu, setContextMenu] = useState(null);
+            const canvasRef = useRef(null);
+
+            // Başlangıçta veriyi çek ve hataları temizle
+            useEffect(() => {
+                const saved = localStorage.getItem('canvas_preview_final');
+                if (saved) {
+                    try {
+                        const parsed = JSON.parse(saved);
+                        if (Array.isArray(parsed.items)) setItems(parsed.items);
+                        if (Array.isArray(parsed.connections)) setConnections(parsed.connections);
+                    } catch (e) { localStorage.removeItem('canvas_preview_final'); }
+                }
+                if (items.length === 0) {
+                    setItems([{ id: 1, type: 'text', title: 'Hoş Geldiniz!', content: 'Her şey hazır! \n\n- Sol menüden öğe ekleyin.\n- Kartları sürükleyin.\n- Sağ tıkla renk değiştirin.', x: 150, y: 150, color: 'bg-yellow-50' }]);
+                }
+            }, []);
+
+            // Kaydetme
+            useEffect(() => {
+                if (items.length > 0) localStorage.setItem('canvas_preview_final', JSON.stringify({ items, connections }));
+            }, [items, connections]);
+
+            const pushHistory = () => setHistory(h => ({ past: [...h.past, { items, connections }], future: [] }));
+
+            const addItem = (type) => {
+                pushHistory();
+                const newItem = {
+                    id: Date.now(),
+                    type,
+                    title: '',
+                    content: type === 'todo' ? '[]' : '',
+                    x: 100 + Math.random() * 200,
+                    y: 100 + Math.random() * 200,
+                    color: type === 'text' ? 'bg-yellow-50' : 'bg-white'
+                };
+                setItems([...items, newItem]);
+                setSelectedIds([newItem.id]);
+            };
+
+            const onMouseMove = (e) => {
+                if (!canvasRef.current) return;
+                const rect = canvasRef.current.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+
+                if (dragging) {
+                    const dx = e.clientX - dragging.mx;
+                    const dy = e.clientY - dragging.my;
+                    setItems(items.map(i => {
+                        const d = dragging.is.find(di => di.id === i.id);
+                        return d ? { ...i, x: d.sx + dx, y: d.sy + dy } : i;
+                    }));
+                } else if (connecting) {
+                    setConnecting({ ...connecting, cx: mx, cy: my });
+                } else if (selectionBox) {
+                    setSelectionBox({ ...selectionBox, cx: mx, cy: my });
+                    const x1 = Math.min(selectionBox.sx, mx), x2 = Math.max(selectionBox.sx, mx);
+                    const y1 = Math.min(selectionBox.sy, my), y2 = Math.max(selectionBox.sy, my);
+                    setSelectedIds(items.filter(i => i.x < x2 && i.x + 256 > x1 && i.y < y2 && i.y + 100 > y1).map(i => i.id));
+                }
+            };
+
+            const drawPath = (sx, sy, ex, ey) => {
+                const off = Math.max(Math.abs(ex - sx) / 2, 50);
+                return `M ${sx} ${sy} C ${sx + off} ${sy}, ${ex - off} ${ey}, ${ex} ${ey}`;
+            };
+
+            return (
+                <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-800 selection:bg-blue-100" onMouseMove={onMouseMove} onMouseUp={() => { if (dragging) pushHistory(); setDragging(null); setConnecting(null); setSelectionBox(null); }}>
+
+                    {/* SIDEBAR */}
+                    <div className="w-16 bg-white border-r flex flex-col items-center py-6 gap-6 z-20 shadow-xl">
+                        <div className="bg-slate-900 text-white p-2 rounded-lg"><Icon name="layout" /></div>
+                        <button onClick={() => addItem('text')} className="text-slate-400 hover:text-yellow-600"><Icon name="type" size={24} /></button>
+                        <button onClick={() => addItem('todo')} className="text-slate-400 hover:text-blue-600"><Icon name="check-square" size={24} /></button>
+                        <button onClick={() => addItem('image')} className="text-slate-400 hover:text-emerald-600"><Icon name="image" size={24} /></button>
+                        <button onClick={() => addItem('link')} className="text-slate-400 hover:text-purple-600"><Icon name="link" size={24} /></button>
+                        <div className="mt-auto flex flex-col gap-4 border-t pt-4 w-full items-center">
+                            <button onClick={() => { if (history.past.length > 0) { const p = history.past[history.past.length - 1]; setHistory(h => ({ past: h.past.slice(0, -1), future: [{ items, connections }, ...h.future] })); setItems(p.items); setConnections(p.connections); } }} disabled={history.past.length === 0} className="disabled:opacity-20"><Icon name="undo-2" /></button>
+                        </div>
+                    </div>
+
+                    {/* CANVAS AREA */}
+                    <div className="flex-1 relative overflow-auto custom-scrollbar">
+                        <div ref={canvasRef} id="canvas-bg" onMouseDown={(e) => { if (contextMenu) return setContextMenu(null); if (e.target.id === 'canvas-bg' || e.target.tagName === 'svg') { const r = canvasRef.current.getBoundingClientRect(); setSelectionBox({ sx: e.clientX - r.left, sy: e.clientY - r.top, cx: e.clientX - r.left, cy: e.clientY - r.top }); setSelectedIds([]); } }}
+                            className="relative w-[3000px] h-[2000px] canvas-grid bg-slate-50">
+
+                            {selectionBox && <div className="absolute border border-blue-500 bg-blue-500/10 z-50 pointer-events-none" style={{ left: Math.min(selectionBox.sx, selectionBox.cx), top: Math.min(selectionBox.sy, selectionBox.cy), width: Math.abs(selectionBox.cx - selectionBox.sx), height: Math.abs(selectionBox.cy - selectionBox.sy) }} />}
+
+                            <svg className="absolute inset-0 w-full h-full pointer-events-none z-10">
+                                {connections.map(c => {
+                                    const f = items.find(i => i.id === c.from), t = items.find(i => i.id === c.to);
+                                    if (!f || !t) return null;
+                                    return <g key={c.id}><path d={drawPath(f.x + 256, f.y + 40, t.x, t.y + 40)} fill="none" stroke="#94a3b8" strokeWidth="2" /><circle cx={t.x} cy={t.y + 40} r="4" fill="#94a3b8" /></g>;
+                                })}
+                                {connecting && (() => {
+                                    const f = items.find(i => i.id === connecting.fI);
+                                    return f ? <path d={drawPath(f.x + 256, f.y + 40, connecting.cx, connecting.cy)} fill="none" stroke="#3b82f6" strokeWidth="2" strokeDasharray="5,5" /> : null;
+                                })()}
+                            </svg>
+
+                            {items.map(item => (
+                                <div key={item.id} id={`item-${item.id}`} style={{ left: item.x, top: item.y, width: 256, zIndex: selectedIds.includes(item.id) ? 50 : 20 }}
+                                    onContextMenu={e => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, id: item.id }); }}
+                                    className={`absolute shadow-lg rounded-xl border ${selectedIds.includes(item.id) ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-slate-200'} ${item.color} flex flex-col`}>
+
+                                    <div className="h-8 bg-black/5 rounded-t-xl cursor-grab flex items-center justify-between px-3" onMouseDown={e => { e.stopPropagation(); const ids = selectedIds.includes(item.id) ? selectedIds : [item.id]; setSelectedIds(ids); setDragging({ mx: e.clientX, my: e.clientY, is: ids.map(id => { const it = items.find(i => i.id === id); return { id, sx: it.x, sy: it.y }; }) }); }}>
+                                        <Icon name="grip-horizontal" size={14} className="text-slate-400" />
+                                        <button onClick={() => { pushHistory(); setItems(items.filter(i => !selectedIds.includes(item.id) ? i.id !== item.id : !selectedIds.includes(i.id))); }} className="text-slate-400 hover:text-red-500"><Icon name="trash-2" size={12} /></button>
+                                    </div>
+
+                                    <div className="absolute -left-3 top-1/2 -translate-y-1/2 cursor-crosshair h-6 w-3 group z-30" onMouseUp={() => { if (connecting && connecting.fI !== item.id) { pushHistory(); setConnections([...connections, { id: Date.now(), from: connecting.fI, to: item.id }]); } }}><div className="w-2 h-2 rounded-full bg-blue-400 mx-auto opacity-0 group-hover:opacity-100"></div></div>
+                                    <div className="absolute -right-3 top-1/2 -translate-y-1/2 cursor-crosshair h-6 w-3 group z-30" onMouseDown={e => { e.stopPropagation(); const r = canvasRef.current.getBoundingClientRect(); setConnecting({ fI: item.id, cx: e.clientX - r.left, cy: e.clientY - r.top }); }}><div className="w-2 h-2 rounded-full bg-blue-400 mx-auto opacity-0 group-hover:opacity-100"></div></div>
+
+                                    <div className="p-3 gap-2 flex flex-col" onMouseDown={e => e.stopPropagation()}>
+                                        <input className="font-bold bg-transparent" placeholder="Başlık" value={item.title} onChange={e => setItems(items.map(it => it.id === item.id ? { ...it, title: e.target.value } : it))} />
+                                        {item.type === 'text' && <textarea className="bg-transparent text-sm resize-none" rows={3} placeholder="Not..." value={item.content} onChange={e => setItems(items.map(it => it.id === item.id ? { ...it, content: e.target.value } : it))} />}
+                                        {item.type === 'todo' && (
+                                            <div className="flex flex-col gap-1">
+                                                {(Array.isArray(JSON.parse(item.content || '[]')) ? JSON.parse(item.content || '[]') : []).map((t, idx) => (
+                                                    <div key={idx} className="flex items-center gap-2">
+                                                        <input type="checkbox" checked={t.done} onChange={e => { const l = JSON.parse(item.content); l[idx].done = e.target.checked; setItems(items.map(it => it.id === item.id ? { ...it, content: JSON.stringify(l) } : it)); }} />
+                                                        <input className={`text-xs bg-transparent flex-1 ${t.done ? 'line-through text-slate-400' : ''}`} value={t.text} onChange={e => { const l = JSON.parse(item.content); l[idx].text = e.target.value; setItems(items.map(it => it.id === item.id ? { ...it, content: JSON.stringify(l) } : it)); }} />
+                                                    </div>
+                                                ))}
+                                                <button className="text-[10px] text-blue-500 text-left" onClick={() => { const l = JSON.parse(item.content || '[]'); setItems(items.map(it => it.id === item.id ? { ...it, content: JSON.stringify([...l, { text: '', done: false }]) } : it)); }}>+ Ekle</button>
+                                            </div>
+                                        )}
+                                        {item.type === 'image' && (
+                                            <div className="flex flex-col gap-2">
+                                                <div className="flex gap-1">
+                                                    <input className="flex-1 text-[10px] border rounded p-1" placeholder="URL veya Yükle" value={item.content.startsWith('data:') ? 'Yerel Resim' : item.content} onChange={e => setItems(items.map(it => it.id === item.id ? { ...it, content: e.target.value } : it))} />
+                                                    <button onClick={() => document.getElementById(`f-${item.id}`).click()} className="p-1 border bg-white rounded"><Icon name="upload" size={12} /></button>
+                                                    <input type="file" id={`f-${item.id}`} className="hidden" onChange={e => { const f = e.target.files[0]; if (f) { const r = new FileReader(); r.onload = ev => setItems(items.map(it => it.id === item.id ? { ...it, content: ev.target.result } : it)); r.readAsDataURL(f); } }} />
+                                                </div>
+                                                {item.content && <img src={item.content} className="w-full rounded border border-black/5 shadow-inner" />}
+                                            </div>
+                                        )}
+                                        {item.type === 'link' && <a href={item.content} target="_blank" className="text-xs text-blue-600 bg-white/50 p-2 rounded border border-blue-100 flex items-center gap-2 truncate"><Icon name="link" size={12} /> {item.content || 'URL...'}</a>}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* CONTEXT MENU */}
+                    {contextMenu && (
+                        <div className="fixed z-[100] bg-white border border-slate-200 shadow-2xl rounded-xl p-3 w-44" style={{ left: contextMenu.x, top: contextMenu.y }}>
+                            <button onClick={() => { pushHistory(); const i = items.find(it => it.id === contextMenu.id); setItems([...items, { ...i, id: Date.now(), x: i.x + 20, y: i.y + 20 }]); setContextMenu(null); }} className="w-full text-left text-sm p-2 hover:bg-slate-50 rounded-lg flex items-center gap-2 mb-2 border-b pb-2"><Icon name="copy" size={14} /> Kopyala</button>
+                            <div className="flex flex-wrap gap-2 px-1">
+                                {COLORS.map(c => <button key={c} className={`w-7 h-7 rounded-full border ${c} hover:scale-110 transition-transform`} onClick={() => { pushHistory(); setItems(items.map(i => i.id === contextMenu.id ? { ...i, color: c } : i)); setContextMenu(null); }} />)}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+
+</html>
